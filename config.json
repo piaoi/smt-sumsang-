@@ -1,7 +1,7 @@
 {
   "server": {
     "host": "192.168. . ",
-    "port": 2222,
+    "port":  ,
     "encoding": "utf-8",
     "backlog": 20,
     "recv_buffer_size": 4096,
