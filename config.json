@@ -1,6 +1,6 @@
 {
   "server": {
-    "host": "192.168.20.9",
+    "host": "192.168. . ",
     "port": 2222,
     "encoding": "utf-8",
     "backlog": 20,
@@ -9,9 +9,9 @@
     "max_pending_tasks": 1000
   },
   "mes": {
-    "url": "http://192.168.88.26:6060/iot-web/FrontendControl/UploadMessageService",
-    "file_field": "4df5cb1b3cc14a44b7abf8d4af0be57c",
-    "upload_filename": "1A00test-nofilenozzles.u01",
+    "url": "http://192.168. . :6060/iot-web/FrontendControl/UploadMessageService",
+    "file_field": "4df5cb1b3cc14a44b7abf8d4af0be57c",  //固定字符串
+    "upload_filename": "1A00test-nofilenozzles.u01",  //测试
     "timeout_seconds": 20,
     "retry_times": 2,
     "retry_interval_seconds": 2,
@@ -25,11 +25,11 @@
     }
   },
   "database": {
-    "host": "192.168.88.12",
+    "host": "192.168. . ",
     "port": 1521,
     "service_name": "orcl",
-    "user": "test",
-    "password": "test",
+    "user": " ",
+    "password": " ",
     "tcp_connect_timeout_seconds": 5,
     "mo_cache_ttl_seconds": 180,
     "query_mo_sql": "SELECT bm.MO_ID, bm.MO_CODE FROM BS_MO bm LEFT JOIN BS_MO_PROG bmp ON bmp.mo_id = bm.mo_id LEFT JOIN BS_PL bp ON bp.PL_ID = bmp.PL_ID WHERE bp.PL_CODE = :pl_code AND bm.MO_STAT = 2",
@@ -37,13 +37,13 @@
   },
   "mongodb": {
     "enabled": true,
-    "host": "192.168.88.22",
+    "host": "192.168. . ",
     "port": 27027,
     "database": "iot",
     "auth_database": "iot",
     "collection": "PGPG.atts",
-    "user": "iot",
-    "password": "pangusiot@123",
+    "user": " ",
+    "password": "  ",
     "min_pool_size": 1,
     "max_pool_size": 5,
     "server_selection_timeout_ms": 5000,
