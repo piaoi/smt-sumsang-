@@ -285,7 +285,7 @@ WHERE bp.PL_CODE = :pl_code
 
 | 项目 | 当前配置 |
 |---|---|
-| URL | `http://192.168.88.26:6060/iot-web/FrontendControl/UploadMessageService` |
+| URL | `http://192.168. . : /iot-web/FrontendControl/UploadMessageService` |
 | Method | `POST` |
 | Body | `multipart/form-data` |
 | 文件字段名 | `4df5cb1b3cc14a44b7abf8d4af0be57c` |
