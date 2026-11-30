@@ -1,0 +1,69 @@
+{
+  "server": {
+    "host": "192.168.20.9",
+    "port": 2222,
+    "encoding": "utf-8",
+    "backlog": 20,
+    "recv_buffer_size": 4096,
+    "worker_threads": 5,
+    "max_pending_tasks": 1000
+  },
+  "mes": {
+    "url": "http://192.168.88.26:6060/iot-web/FrontendControl/UploadMessageService",
+    "file_field": "4df5cb1b3cc14a44b7abf8d4af0be57c",
+    "upload_filename": "1A00test-nofilenozzles.u01",
+    "timeout_seconds": 20,
+    "retry_times": 2,
+    "retry_interval_seconds": 2,
+    "http_pool_size": 10,
+    "headers": {
+      "ClientType": "P",
+      "User-Agent": "IoT-Client/5.0.6.0",
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip,deflate",
+      "Connection": "Keep-Alive"
+    }
+  },
+  "database": {
+    "host": "192.168.88.12",
+    "port": 1521,
+    "service_name": "orcl",
+    "user": "test",
+    "password": "test",
+    "tcp_connect_timeout_seconds": 5,
+    "mo_cache_ttl_seconds": 180,
+    "query_mo_sql": "SELECT bm.MO_ID, bm.MO_CODE FROM BS_MO bm LEFT JOIN BS_MO_PROG bmp ON bmp.mo_id = bm.mo_id LEFT JOIN BS_PL bp ON bp.PL_ID = bmp.PL_ID WHERE bp.PL_CODE = :pl_code AND bm.MO_STAT = 2",
+    "query_material_usage_sql": "SELECT bm.MTRL_CODE, bmm.DOSAGE FROM BS_MO_MTRLLOC bmm LEFT JOIN BS_MTRL bm ON bm.MTRL_ID = bmm.MTRL_ID WHERE bmm.MO_ID = :mo_id"
+  },
+  "mongodb": {
+    "enabled": true,
+    "host": "192.168.88.22",
+    "port": 27027,
+    "database": "iot",
+    "auth_database": "iot",
+    "collection": "PGPG.atts",
+    "user": "iot",
+    "password": "pangusiot@123",
+    "min_pool_size": 1,
+    "max_pool_size": 5,
+    "server_selection_timeout_ms": 5000,
+    "connect_timeout_ms": 5000,
+    "socket_timeout_ms": 15000
+  },
+  "attachment": {
+    "name": "test.u01",
+    "content_text": "gospower-test",
+    "encoding": "utf-8"
+  },
+  "payload": {
+    "type": "Content",
+    "partnerCode": "PGPG",
+    "devCode": "TEST00000000",
+    "deviceType": "SMT",
+    "subType": "std"
+  },
+  "paths": {
+    "logs_dir": "logs",
+    "outbox_dir": "outbox"
+  }
+}

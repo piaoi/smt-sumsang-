@@ -1,0 +1,4 @@
+oracledb
+requests
+pyinstaller
+pymongo==4.10.1

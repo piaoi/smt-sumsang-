@@ -1,0 +1,196 @@
+flowchart TD
+    START(["程序启动"])
+
+    START --> LOAD_CONFIG["读取 config.json"]
+    LOAD_CONFIG --> INIT_DIRS["创建运行目录<br/>outbox<br/>logs/yyyyMMdd/server<br/>logs/yyyyMMdd/received<br/>logs/yyyyMMdd/alarms<br/>logs/yyyyMMdd/payloads<br/>logs/yyyyMMdd/failed"]
+    INIT_DIRS --> START_MODE{"启动模式"}
+
+    START_MODE -->|"默认"| GUI_START["启动 Tkinter GUI"]
+    START_MODE -->|"--console"| CONSOLE_START["命令行服务模式"]
+
+    GUI_START --> GUI_INPUT["用户输入监听 IP 与端口"]
+    GUI_INPUT --> GUI_BUTTON["点击启动按钮"]
+    GUI_BUTTON --> BUILD_RUNTIME
+    CONSOLE_START --> BUILD_RUNTIME
+
+    subgraph RUNTIME["运行时资源初始化"]
+        BUILD_RUNTIME["build_runtime()"]
+        BUILD_RUNTIME --> SETUP_LOGGING["初始化日志系统<br/>DailyFolderFileHandler<br/>控制台日志<br/>GUI 队列日志"]
+        SETUP_LOGGING --> ORACLE_POOL["创建 Oracle 连接池<br/>pool_min / pool_max / wait_timeout"]
+        ORACLE_POOL --> MES_SESSION["创建 requests.Session<br/>复用 MES HTTP 连接"]
+        MES_SESSION --> PROCESSOR["创建 MessageProcessor"]
+        PROCESSOR --> TCP_SERVER["创建 TcpMesServer"]
+    end
+
+    TCP_SERVER --> LISTEN["绑定 host:port 并 listen"]
+    LISTEN --> ACCEPT_LOOP["accept 客户端连接循环"]
+    ACCEPT_LOOP --> CLIENT_THREAD["每个客户端连接创建读取线程"]
+
+    subgraph TCP_RECEIVE["TCP 接收与拆包"]
+        CLIENT_THREAD --> RECV["socket.recv() 持续接收字节"]
+        RECV --> APPEND_BUFFER["追加到连接 buffer"]
+        APPEND_BUFFER --> FIND_STX{"buffer 中是否找到 STX"}
+        FIND_STX -->|"否"| WAIT_MORE["等待下一次 recv"]
+        WAIT_MORE --> RECV
+        FIND_STX -->|"是"| FIND_ETX{"STX 后是否找到 ETX"}
+        FIND_ETX -->|"否"| KEEP_PARTIAL["保留未完整 buffer"]
+        KEEP_PARTIAL --> RECV
+        FIND_ETX -->|"是"| EXTRACT_MSG["取 STX 与 ETX 之间完整报文"]
+        EXTRACT_MSG --> DECODE["按 config.server.encoding 解码<br/>失败尝试 gb18030<br/>仍失败则替换字符并记录 raw hex"]
+        DECODE --> SUBMIT["提交到业务线程池"]
+    end
+
+    SUBMIT --> QUEUE_LIMIT{"待处理任务是否超过 max_pending_tasks"}
+    QUEUE_LIMIT -->|"是"| QUEUE_FAIL["保存 received 原始报文<br/>保存 failed 队列满失败文件<br/>不处理本条消息"]
+    QUEUE_LIMIT -->|"否"| WORKER["msg-worker 线程处理消息"]
+
+    subgraph PROCESS_MESSAGE["单条消息处理"]
+        WORKER --> MSG_ID["生成 message_id = uuid.uuid4().hex"]
+        MSG_ID --> SAVE_RAW["保存原始报文<br/>logs/yyyyMMdd/received/message_id_raw.json"]
+        SAVE_RAW --> MSG_TYPE["读取消息类型 = 第一个 / 前字段"]
+        MSG_TYPE --> TYPE_SWITCH{"消息类型"}
+    end
+
+    TYPE_SWITCH -->|"LSMTAL"| ALARM_FLOW
+    TYPE_SWITCH -->|"LSMTPD"| PD_PARSE
+    TYPE_SWITCH -->|"其他"| UNSUPPORTED["记录未知消息类型 warning"]
+    UNSUPPORTED --> PD_PARSE
+
+    subgraph LSMTAL_FLOW["LSMTAL 报警消息逻辑"]
+        ALARM_FLOW["保存报警文件<br/>logs/yyyyMMdd/alarms/message_id_alarm.json"]
+        ALARM_FLOW --> ALARM_LOG["写 server.log 报警日志"]
+        ALARM_LOG --> ALARM_GUI["GUI 设备报警信息区域展示"]
+        ALARM_GUI --> ALARM_END["不查询 Oracle<br/>不生成 MES payload<br/>不上传 MES<br/>本条结束"]
+    end
+
+    subgraph LSMTPD_PARSE["LSMTPD 生产数据解析"]
+        PD_PARSE["parse_raw_message()"]
+        PD_PARSE --> SPLIT["按 / 分隔字段<br/>保留空字段位置"]
+        SPLIT --> CHECK_MIN["校验最少 19 个头部字段"]
+        CHECK_MIN --> CHECK_TYPE["校验 parts[0] == LSMTPD"]
+        CHECK_TYPE --> DEV_CODE["parts[2] -> devCode<br/>异常时用 config.payload.devCode 兜底"]
+        DEV_CODE --> PL_CODE["parts[3] -> pl_code / line_code<br/>异常则失败落盘"]
+        PL_CODE --> RECIPE["parts[4] -> recipeName"]
+        RECIPE --> OEE["parts[8..13] -> OEE 时间字段"]
+        OEE --> COUNTS["parts[14..18] -> Head / Nozzle / Tape / Stick / Tray 数量"]
+        COUNTS --> SKIP_HEAD["按 Head Count 跳过 Head 重复区<br/>每条 11 字段"]
+        SKIP_HEAD --> SKIP_NOZZLE["按 Nozzle Count 跳过 Nozzle 重复区<br/>每条 11 字段"]
+        SKIP_NOZZLE --> PARSE_FEEDER["按 Tape+Stick+Tray Count 解析 Feeder 重复区<br/>每条 11 字段"]
+        PARSE_FEEDER --> TAIL["解析尾部<br/>WorkedArray<br/>SkippedArray<br/>BadMarkArray<br/>START_TIME<br/>END_TIME<br/>ARRAY_COUNT"]
+        TAIL --> ARRAY_CODES["按 ARRAY_COUNT 跳过拼板条码字段"]
+        ARRAY_CODES --> FIXED_TAIL["校验 2Dmark 后固定 //// 结束字段"]
+        FIXED_TAIL --> PARSED_OK["得到 parsed 结构"]
+    end
+
+    PARSED_OK --> QUERY_MO_BEGIN
+
+    subgraph MO_CACHE["工单查询与缓存"]
+        QUERY_MO_BEGIN["查询当前工单<br/>key = device_code + pl_code"]
+        QUERY_MO_BEGIN --> MO_CACHE_ENABLED{"mo_cache_ttl_seconds > 0"}
+        MO_CACHE_ENABLED -->|"否"| QUERY_MO_SQL
+        MO_CACHE_ENABLED -->|"是"| MO_CACHE_HIT{"缓存命中且未过期"}
+        MO_CACHE_HIT -->|"是"| USE_MO_CACHE["使用缓存 mo_id / mo_code"]
+        MO_CACHE_HIT -->|"否"| MO_LOCK["按 key 加锁<br/>防止同一设备产线并发重复查库"]
+        MO_LOCK --> MO_CACHE_HIT_AFTER_LOCK{"锁内再次检查缓存"}
+        MO_CACHE_HIT_AFTER_LOCK -->|"是"| USE_MO_CACHE
+        MO_CACHE_HIT_AFTER_LOCK -->|"否"| QUERY_MO_SQL["执行当前工单 SQL<br/>WHERE bp.PL_CODE = :pl_code<br/>AND bm.MO_STAT = 2"]
+        QUERY_MO_SQL --> MO_SQL_RESULT{"是否查询到 MO_ID / MO_CODE"}
+        MO_SQL_RESULT -->|"否"| MO_NOT_FOUND["不上传 MES<br/>保存 failed<br/>原因：未查询到当前工单"]
+        MO_SQL_RESULT -->|"是"| REFRESH_MO_CACHE["刷新工单缓存<br/>缓存 key = device_code + pl_code"]
+        REFRESH_MO_CACHE --> USE_MO_CACHE
+    end
+
+    USE_MO_CACHE --> MATERIAL_BEGIN
+
+    subgraph MATERIAL_CACHE["物料用量查询与缓存"]
+        MATERIAL_BEGIN["按 mo_id 获取物料用量"]
+        MATERIAL_BEGIN --> MATERIAL_HIT{"material_usage_cache 是否命中"}
+        MATERIAL_HIT -->|"是"| USE_MATERIAL["使用缓存<br/>MTRL_CODE -> DOSAGE"]
+        MATERIAL_HIT -->|"否"| MATERIAL_LOCK["按 mo_id 加锁<br/>防止同一工单并发重复查库"]
+        MATERIAL_LOCK --> MATERIAL_HIT_AFTER_LOCK{"锁内再次检查缓存"}
+        MATERIAL_HIT_AFTER_LOCK -->|"是"| USE_MATERIAL
+        MATERIAL_HIT_AFTER_LOCK -->|"否"| QUERY_MATERIAL_SQL["执行物料用量 SQL<br/>WHERE bmm.MO_ID = :mo_id"]
+        QUERY_MATERIAL_SQL --> BUILD_MATERIAL_MAP["生成物料用量映射<br/>MTRL_CODE -> DOSAGE"]
+        BUILD_MATERIAL_MAP --> REFRESH_MATERIAL_CACHE["刷新 material_usage_cache[mo_id]"]
+        REFRESH_MATERIAL_CACHE --> USE_MATERIAL
+    end
+
+    USE_MATERIAL --> BUILD_PAYLOAD
+
+    subgraph PAYLOAD_BUILD["MES JSON 构造"]
+        BUILD_PAYLOAD["build_payload()"]
+        BUILD_PAYLOAD --> PAYLOAD_ID["_id = uuid.uuid4().hex"]
+        PAYLOAD_ID --> FIXED_FIELDS["固定字段<br/>type=Content<br/>partnerCode=PGPG<br/>deviceType=SMT<br/>subType=std<br/>trackId=1<br/>stageId=1"]
+        FIXED_FIELDS --> MO_FIELDS["moId / moCode 来自 Oracle 工单"]
+        MO_FIELDS --> DEVICE_FIELDS["devCode 来自设备字段 2<br/>recipeName 来自字段 4<br/>time = START_TIME<br/>deviceTime = END_TIME"]
+        DEVICE_FIELDS --> OEE_FIELDS["OEE 字段映射<br/>runTime / waitTime / otherTime<br/>totalRunTime / totalStopTime / totalWaitTime"]
+        OEE_FIELDS --> PROD_QTY["产量字段<br/>panelQty=1<br/>pcbQty=ARRAY_COUNT>0 ? ARRAY_COUNT : 1<br/>totalPanelQty=WorkedArray<br/>totalPcbQty=WorkedArray*pcbQty"]
+        PROD_QTY --> FEEDERS["Feeder 列表<br/>subId=FeederBase<br/>posLoc=F+Slot 或 R+Slot<br/>serailNo=Name<br/>partNo=PartName<br/>mountQty=DOSAGE<br/>totalMountQty=Pickup<br/>operateType=Place<br/>totalLossQty=PickError"]
+        FEEDERS --> EMPTY_ARRAYS["nozzles=[]<br/>events=[it自研]<br/>atts=[]"]
+        EMPTY_ARRAYS --> SAVE_PAYLOAD_AUDIT["保存 payload 审计文件<br/>logs/yyyyMMdd/payloads/message_id_payload_id.json"]
+    end
+
+    SAVE_PAYLOAD_AUDIT --> WRITE_UPLOAD_FILE
+
+    subgraph MES_UPLOAD["MES 上传与重试"]
+        WRITE_UPLOAD_FILE["写 outbox 临时上传文件<br/>本地文件名做安全化处理"]
+        WRITE_UPLOAD_FILE --> POST_MES["POST MES API<br/>multipart/form-data<br/>file_field=config.mes.file_field<br/>filename=config.mes.upload_filename"]
+        POST_MES --> HTTP_RESULT{"HTTP 是否成功且响应为 JSON"}
+        HTTP_RESULT -->|"否"| UPLOAD_EXCEPTION["记录上传异常"]
+        HTTP_RESULT -->|"是"| RESULT_CODE{"body.resultCode == 0000"}
+        RESULT_CODE -->|"是"| UPLOAD_SUCCESS["记录 MES 上传成功<br/>删除 outbox 临时文件"]
+        RESULT_CODE -->|"否"| UPLOAD_FAIL["记录 MES 失败响应<br/>展示 exception"]
+        UPLOAD_EXCEPTION --> RETRY_CHECK
+        UPLOAD_FAIL --> RETRY_CHECK
+        RETRY_CHECK{"是否还有重试次数"}
+        RETRY_CHECK -->|"是"| REFRESH_PAYLOAD_ID["刷新 payload _id<br/>避免 Mongo duplicate key"]
+        REFRESH_PAYLOAD_ID --> REWRITE_UPLOAD["重写 outbox 临时文件"]
+        REWRITE_UPLOAD --> SAVE_RETRY_PAYLOAD["保存 retry payload 审计文件<br/>message_id_newPayloadId_retry_N.json"]
+        SAVE_RETRY_PAYLOAD --> POST_MES
+        RETRY_CHECK -->|"否"| FINAL_FAIL["保存 failed 失败文件<br/>包含 raw_path<br/>payload_paths<br/>upload_attempt_ids<br/>MES response"]
+    end
+
+    MO_NOT_FOUND --> FAILED_END["本条消息失败结束"]
+    FINAL_FAIL --> FAILED_END
+    UPLOAD_SUCCESS --> SUCCESS_END["本条消息成功结束"]
+
+    subgraph GUI_LOGIC["GUI 展示逻辑"]
+        GUI_START --> GUI_LAYOUT["界面区域<br/>监听 IP<br/>端口<br/>启动/停止<br/>当前工单缓存<br/>日志区域<br/>报错区域<br/>设备报警信息区域"]
+        GUI_LAYOUT --> GUI_POLL["每 200ms 轮询队列"]
+        GUI_POLL --> GUI_LOG_AREA["log_queue -> 日志区域"]
+        GUI_POLL --> GUI_ERROR_AREA["WARNING/ERROR -> 报错区域<br/>排除 LSMTAL 报警日志"]
+        GUI_POLL --> GUI_ALARM_AREA["LSMTAL 报警日志 -> 设备报警信息区域"]
+        GUI_POLL --> GUI_CACHE_TABLE["读取 mo_repo.get_mo_cache_snapshot()<br/>刷新当前工单缓存表"]
+    end
+
+    subgraph LOGGING["日志与文件归档"]
+        LOG_SERVER["server.log<br/>logs/yyyyMMdd/server/server.log"]
+        LOG_RECEIVED["原始报文<br/>logs/yyyyMMdd/received"]
+        LOG_ALARMS["报警报文<br/>logs/yyyyMMdd/alarms"]
+        LOG_PAYLOADS["上传 JSON<br/>logs/yyyyMMdd/payloads"]
+        LOG_FAILED["失败记录<br/>logs/yyyyMMdd/failed"]
+        LOG_OUTBOX["临时上传文件<br/>outbox<br/>上传结束删除"]
+    end
+
+    SAVE_RAW -.-> LOG_RECEIVED
+    ALARM_FLOW -.-> LOG_ALARMS
+    SAVE_PAYLOAD_AUDIT -.-> LOG_PAYLOADS
+    SAVE_RETRY_PAYLOAD -.-> LOG_PAYLOADS
+    FINAL_FAIL -.-> LOG_FAILED
+    MO_NOT_FOUND -.-> LOG_FAILED
+    WRITE_UPLOAD_FILE -.-> LOG_OUTBOX
+    SETUP_LOGGING -.-> LOG_SERVER
+
+    subgraph SHUTDOWN["停止与资源释放"]
+        STOP_SIGNAL["GUI 点击停止<br/>或 SIGINT / SIGTERM"]
+        STOP_SIGNAL --> STOP_SERVER["设置 stop_event<br/>关闭 server socket"]
+        STOP_SERVER --> STOP_THREADS["等待客户端线程与业务线程池退出"]
+        STOP_THREADS --> CLOSE_MES["关闭 MES HTTP Session"]
+        CLOSE_MES --> CLOSE_ORACLE["关闭 Oracle 连接池<br/>清空工单缓存与物料缓存"]
+        CLOSE_ORACLE --> STOP_END(["程序停止"])
+    end
+
+    GUI_BUTTON -.-> GUI_LAYOUT
+    SUCCESS_END --> ACCEPT_LOOP
+    FAILED_END --> ACCEPT_LOOP
+    ALARM_END --> ACCEPT_LOOP
